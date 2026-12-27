@@ -47,12 +47,20 @@ This record owns only the reasons.
 | Option | Advantages | Disadvantages |
 |---|---|---|
 | **Percentiles of similar finished tasks, selected** | It operates from five samples, and each person can check it. | It does not use the text of the task. |
-| Trained model now | It can use more fields | The present record has 15 tasks with tokens. This is not sufficient for a test. |
+| Trained model now | It can use more fields | The present record has 17 tasks with tokens. This is not sufficient for a test. |
 | Estimate of an agent | It uses the text of the task | It costs tokens, and its error is not known |
+
+## Decision 6 - A record without a tenant is personal
+
+| Option | Advantages | Disadvantages |
+|---|---|---|
+| **Personal, unless a direct link to a company project or product exists, decided by the user** | Each record has one place, and no card disappears. | A company record without a link can show as personal. It stays on the laptop, Health counts it, and the user corrects it. |
+| A separate unknown area | No record gets the incorrect tenant | Almost no present record has a tenant, so most cards disappear |
+| A guess from words | No new field | A word is not a proof |
 
 ## Consequences
 
 - The event record gets six new events and new fields, and [`../fleet-ledger.md`](../fleet-ledger.md) describes each one when it is built.
-- The rule for the level of a claim changes only if the user accepts it.
+- The rule for the [level](../architecture/knowledge-base.md#level) of a claim changes only if the user accepts it.
 - The data scripts of the panels move into this repository. Private name lists do not move.
-- A reader of the event record must keep its position, because the file grows without a limit.
+- Each reading reads the complete event record. A saved position comes later, if the reading becomes slow.
