@@ -462,6 +462,10 @@
       "audience": "maintainer-architecture"
     },
     {
+      "path": "docs/architecture/panel-back-end.md",
+      "audience": "maintainer-architecture"
+    },
+    {
       "path": "docs/architecture/proof-check.md",
       "audience": "maintainer-architecture"
     },
@@ -531,6 +535,10 @@
     },
     {
       "path": "docs/decisions/0011-slide-check.md",
+      "audience": "maintainer-architecture"
+    },
+    {
+      "path": "docs/decisions/0012-panel-back-end.md",
       "audience": "maintainer-architecture"
     },
     {
