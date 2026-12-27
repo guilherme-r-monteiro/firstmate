@@ -983,6 +983,8 @@ write_hold_set_stamp() {  # <task-id> <shown-body> <timestamp> <preserve-existin
       $'\n'*) body=${body#$'\n'} ;;
     esac
   fi
+  [ "$5" != 1 ] \
+    || body=$(printf '%s\n' "$body" | awk -v prefix="$FM_HOLD_SPEC_PREFIX" 'index($0, prefix) == 1 { $0 = "Earlier " $0 } { print }')
   new_body=$(printf 'Captain hold set: %s' "$hold_set")
   if [ -n "$body" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$body")
@@ -1258,7 +1260,7 @@ origin_repository() {
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local spec_file='' spec_json='' spec_title=''
+  local spec_file='' spec_json='' spec_title='' given_reason existing_spec='' delay_reason='' retire_spec=0
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1274,6 +1276,7 @@ command_hold() {
     shift
   done
   validate_slug task-id "$id"
+  given_reason=$reason
   if [ -n "$spec_file" ]; then
     spec_json=$(prepare_hold_spec "$id" "$spec_file" "$origin") || exit $?
     [ -n "$reason" ] || reason=$(first_question_text "$spec_json")
@@ -1306,17 +1309,28 @@ command_hold() {
       || fail "task $id is already closed; a new captain call needs its own task"
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
+    if [ "$existing_hold_kind" = captain ]; then
+      existing_spec=$(shown_spec "$show") || existing_spec=''
+    else
+      retire_spec=1
+    fi
+    if [ -n "$existing_spec" ] && [ -n "$given_reason" ] && [ "$given_reason" != "$(shown_hold_reason "$show")" ] \
+      && ! spec_asks "${spec_json:-null}" "$given_reason"; then
+      [ -n "$until" ] \
+        || fail "refused re-hold of $id: it changes the reason of an open question; ask the new question under a new id, or give --until to hold it for later"
+      delay_reason=$given_reason
+      reason=$(shown_hold_reason "$show")
+      [ -z "$spec_json" ] || [ "$existing_held" = yes ] || reason=$(first_question_text "$spec_json")
+      stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
+    fi
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
-      if [ -n "$spec_json" ]; then
-        local existing_spec merged_spec
-        existing_spec=$(shown_spec "$show") || existing_spec=''
-        if [ -n "$existing_spec" ]; then
-          merged_spec=$(fm_hold_spec_merge "$existing_spec" "$spec_json" "$(fm_hold_spec_now_iso)") \
-            || fail "refused re-hold of $id"
-          [ "$(fm_hold_spec_added_count "$existing_spec" "$merged_spec")" -gt 0 ] || announce=0
-          spec_json=$merged_spec
-        fi
+      if [ -n "$spec_json" ] && [ -n "$existing_spec" ]; then
+        local merged_spec
+        merged_spec=$(fm_hold_spec_merge "$existing_spec" "$spec_json" "$(fm_hold_spec_now_iso)") \
+          || fail "refused re-hold of $id"
+        [ "$(fm_hold_spec_added_count "$existing_spec" "$merged_spec")" -gt 0 ] || announce=0
+        spec_json=$merged_spec
       fi
     fi
     if [ -n "$title" ]; then
@@ -1357,7 +1371,7 @@ command_hold() {
   fi
   task_show_or_fail "$id" "task $id disappeared before recording its hold-set stamp"
   original_body=$(show_field "$show" body)
-  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set"
+  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set" "$retire_spec"
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
@@ -1385,6 +1399,11 @@ command_hold() {
     write_hold_spec_line "$id" "$spec_json"
     link_blocked_tasks "$id" "$spec_json"
     task_show_or_fail "$id" "task $id disappeared while recording its hold spec"
+    show=$TASK_SHOW_OUTPUT
+  fi
+  if [ -n "$delay_reason" ]; then
+    write_header_line "$id" "$HOLD_DELAY_PREFIX" "$HOLD_DELAY_PREFIX$(sanitize_field "$delay_reason")"
+    task_show_or_fail "$id" "task $id disappeared while recording why it is held for later"
     show=$TASK_SHOW_OUTPUT
   fi
   [ "$announce" -eq 1 ] && publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
@@ -2702,6 +2721,7 @@ command_released() {
 
 RELEASED_DECISION_LINE_MAX=256
 HOLD_SPEC_TITLE_MAX=80
+HOLD_DELAY_PREFIX='Hold delay reason: '
 HOLD_SPEC_FILE_MAX_BYTES=65536
 HOLD_LIST_LIMIT=500
 DECISIONS_LIST_SCHEMA=fm-decisions.v2
@@ -2728,24 +2748,31 @@ first_question_text() {
   printf '%s' "$1" | jq -r '.questions[0].text'
 }
 
+spec_asks() {
+  printf '%s' "$1" | jq -e --arg text "$2" 'any(.questions[]?; .text == $text)' >/dev/null
+}
+
 write_hold_spec_line() {
-  local id=$1 spec=$2 body header rest new_body tmp line
-  task_show_or_fail "$id" "task $id disappeared before recording its hold spec"
+  write_header_line "$1" "$FM_HOLD_SPEC_PREFIX" "$(fm_hold_spec_line "$2")"
+}
+
+write_header_line() {
+  local id=$1 prefix=$2 line=$3 body header rest new_body tmp
+  task_show_or_fail "$id" "task $id disappeared before recording its hold record"
   body=$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" body)") \
     || fail "could not decode the existing body for $id"
-  line=$(fm_hold_spec_line "$spec")
   header=$(printf '%s\n' "$body" | awk 'NF == 0 { exit } { print }' \
-    | awk -v prefix="$FM_HOLD_SPEC_PREFIX" 'index($0, prefix) != 1')
+    | awk -v prefix="$prefix" 'index($0, prefix) != 1')
   rest=$(printf '%s\n' "$body" | awk 'seen { print; next } NF == 0 { seen = 1 }')
   new_body=$(printf '%s\n%s' "$header" "$line")
   if [ -n "$rest" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
   fi
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-spec.XXXXXX") \
-    || fail "cannot stage the hold spec"
+    || fail "cannot stage the hold record"
   if ! printf '%s\n' "$new_body" > "$tmp" || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
     rm -f -- "$tmp"
-    fail "could not record the hold spec on $id"
+    fail "could not record the hold on $id"
   fi
   rm -f -- "$tmp"
 }
@@ -2767,6 +2794,15 @@ shown_spec() {
   local body
   body=$(decode_shown_value "$(show_field "$1" body)") || return 1
   fm_hold_spec_extract "$body"
+}
+
+command_spec() {
+  local show
+  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
+  validate_slug task-id "$1"
+  require_tasks_axi
+  task_show_or_fail "$1" "task $1 is absent from this home's configured backlog"
+  shown_spec "$show"
 }
 
 task_ids_in_state() {
@@ -3311,6 +3347,7 @@ case "${1:-}" in
   decide) shift; command_decide "$@" ;;
   veto) shift; command_veto "$@" ;;
   hold) shift; command_hold "$@" ;;
+  spec) shift; command_spec "$@" ;;
   answer) shift; command_answer "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;

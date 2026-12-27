@@ -209,9 +209,10 @@ test_the_words_of_an_option_change_no_approval() {
   captain "$home" "$T0" hold ship-old --spec "$home/words.json" >/dev/null || fail "hold --spec was refused"
   captain "$home" "$T1" decide ship-old q --option b >/dev/null || fail "the answer was refused"
   captain "$home" "$T1" released ship-old --approves "$url" || fail "the selected option did not approve the merge"
-  captain "$home" "$T0" hold ship-old --reason "the record of an older version" >/dev/null || fail "the second hold was refused"
-  printf 'q: b (user)\n' > "$home/old-record"
-  captain "$home" "$T1" answer ship-old --decision-file "$home/old-record" --release >/dev/null || fail "the older record was refused"
+  sed -e "s|q: b - Merge $url (user)|q: b (user)|" \
+    -e "s|$(printf 'q: b - Merge %s (user)' "$url" | sha256sum | cut -d' ' -f1)|$(printf 'q: b (user)' | sha256sum | cut -d' ' -f1)|" \
+    "$home/data/backlog.md" >"$home/old-backlog.md" && cp "$home/old-backlog.md" "$home/data/backlog.md"
+  assert_grep 'q: b (user)' "$home/data/backlog.md" "the record of an older version"
   captain "$home" "$T1" released ship-old --approves "$url" || fail "a record of an older version lost its approval"
   pass "the record keeps the words of the option, and the merge approval and the waiver read as before"
 }
@@ -486,6 +487,102 @@ test_a_changed_open_question_is_refused() {
   pass "an open question cannot change under the same id"
 }
 
+merge_hold() {
+  local home
+  home=$(make_home "$1")
+  printf '{"kind":"question","questions":[{"id":"q","text":"Merge it?","options":[{"id":"a","label":"Wait"},{"id":"b","label":"Merge https://github.com/example/repo/pull/7"}],"class":"merge","undo_cost":"hours"}]}' >"$home/first.json"
+  tasks_in "$home" add ship-it "Ship it" --kind ship --repo sample >/dev/null || return 1
+  captain "$home" "$T0" hold ship-it --spec "$home/first.json" >/dev/null || return 1
+  printf '%s\n' "$home"
+}
+
+reason_of() {
+  tasks_in "$1" show ship-it --full | grep 'hold_reason:'
+}
+
+test_a_new_reason_cannot_keep_the_old_options() {
+  local home before again='Which now? a: Merge it now. b: Hold it'
+  home=$(merge_hold new-reason) || fail "hold --spec was refused"
+  before=$(reason_of "$home")
+  captain "$home" "$T1" hold ship-it --reason "$again" >/dev/null 2>"$home/err" && fail "R1: a new reason was accepted over the old options"
+  grep -q 'changes the reason of an open question' "$home/err" || fail "R1: the refusal does not say why: $(cat "$home/err")"
+  captain "$home" "$T1" hold ship-it --spec "$home/first.json" --reason "$again" >/dev/null 2>"$home/err" && fail "R4: a new reason was accepted with the same spec"
+  grep -q 'changes the reason of an open question' "$home/err" || fail "R4: the refusal does not say why: $(cat "$home/err")"
+  assert_eq "$(reason_of "$home")" "$before" "the recorded reason after the refusals"
+  captain "$home" "$T1" hold ship-it --reason 'Merge it?' >/dev/null || fail "the same reason was refused"
+  pass "a new reason cannot keep the old options"
+}
+
+test_a_later_reason_is_kept_apart_from_the_question() {
+  local home before later='Which now? a: Merge it now. b: Hold it'
+  home=$(merge_hold later-reason) || fail "hold --spec was refused"
+  before=$(reason_of "$home")
+  captain "$home" "$T1" hold ship-it --reason "$later" --until 2099-01-01 >/dev/null || fail "a hold for later was refused"
+  assert_eq "$(reason_of "$home")" "$before" "the recorded reason after the delay"
+  assert_eq "$(items_of "$home" "$T1" | jq -r '.[0] | "\(.text)|\(.hold_until)"')" "Merge it?|2099-01-01" "the question and the date"
+  tasks_in "$home" show ship-it --full | grep -qF "$later" || fail "the reason of the delay was lost"
+  captain "$home" "$T1" hold ship-it --spec "$home/first.json" --reason 'on Friday' --until 2099-02-01 >/dev/null || fail "a typed hold for later was refused"
+  assert_eq "$(reason_of "$home")" "$before" "the recorded reason after the typed delay"
+  pass "a hold for later keeps the question and stores the reason of the delay apart"
+}
+
+test_a_follow_up_brings_only_its_own_reason() {
+  local home
+  home=$(merge_hold follow-reason) || fail "hold --spec was refused"
+  printf '{"kind":"question","questions":[{"id":"r","text":"Which log?","options":[{"id":"a","label":"A"},{"id":"b","label":"B"}],"class":"none","undo_cost":"hours"}]}' >"$home/follow.json"
+  captain "$home" "$T1" hold ship-it --spec "$home/follow.json" --reason 'a: Merge it now. b: Hold it' >/dev/null 2>"$home/err" && fail "a follow-up accepted a reason of another question"
+  captain "$home" "$T1" hold ship-it --spec "$home/follow.json" >/dev/null || fail "the follow-up was refused"
+  assert_eq "$(reason_of "$home" | sed 's/.*fm-hold-v1://; s/"$//' | base64 -d)" "Which log?" "the reason after the follow-up"
+  pass "a follow-up brings only the reason of its own question"
+}
+
+test_a_replaced_expired_question_brings_its_own_reason() {
+  local home
+  home=$(merge_hold expired-reason) || fail "hold --spec was refused"
+  captain "$home" "$T1" hold ship-it --spec "$home/first.json" --until 2020-01-01 >/dev/null || fail "the expired hold was refused"
+  sed 's/Merge it?/Ship it?/' "$home/first.json" >"$home/second.json"
+  captain "$home" "$T1" hold ship-it --spec "$home/second.json" --reason 'on Friday' --until 2099-01-01 >/dev/null || fail "the new spec was refused"
+  assert_eq "$(reason_of "$home" | sed 's/.*fm-hold-v1://; s/"$//' | base64 -d)" "Ship it?" "the reason of the replaced question"
+  pass "a replaced expired question brings its own reason"
+}
+
+close_through_the_server() {
+  mkdir -p "$1/bin"
+  : >"$1/AGENTS.md"
+  : >"$1/config/intermediary"
+  git init -q "$1"
+  jq -cn --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"close_decision",arguments:$a}}' |
+    PATH="$1/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_CAPTAIN_HOLD_NOW="$T1" FM_HOME="$1" \
+      FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" FM_ROOT_OVERRIDE="$1" \
+      node "$ROOT/bin/fm-intermediary-server.mjs" | jq -r '.result | "\(.isError // false) \([.content[].text] | join(" "))"'
+}
+
+test_an_id_answer_to_a_new_reason_approves_no_merge() {
+  command -v node >/dev/null 2>&1 || { pass "skipped: node is not installed"; return 0; }
+  local home url=https://github.com/example/repo/pull/7 again='Which now? a: Merge it now. b: Hold it'
+  home=$(merge_hold id-answer) || fail "hold --spec was refused"
+  captain "$home" "$T1" hold ship-it --reason "$again" >/dev/null 2>&1 && fail "R2: a new reason was accepted over the old options"
+  assert_contains "$(close_through_the_server "$home" '{"name":"ship-it","words":"Hold it","release":true}')" 'false ' "R5: the first answer"
+  captain "$home" "$T1" released ship-it --approves "$url" && fail "R5: Hold it approved the merge"
+  captain "$home" "$T1" hold ship-it --reason "$again" >/dev/null || fail "R5: the new hold was refused"
+  assert_eq "$(items_of "$home" "$T1" | jq -r '.[0] | "\(.question_id) \(.options | length)"')" "null 0" "R5: the options of the new cycle"
+  close_through_the_server "$home" '{"name":"ship-it","option":"b","words":"b"}' >/dev/null
+  captain "$home" "$T1" released ship-it --approves "$url" && fail "R5: an option id of the old cycle approved the merge"
+  pass "an answer with an option id to a new reason approves no merge"
+}
+
+test_an_answer_counts_beyond_the_length_of_the_list() {
+  command -v node >/dev/null 2>&1 || { pass "skipped: node is not installed"; return 0; }
+  local home url=https://github.com/example/repo/pull/7
+  home=$(merge_hold long-list) || fail "hold --spec was refused"
+  printf '#!/usr/bin/env bash\n[ "${1:-}" != list ] || { "$REAL_TASKS_AXI" "$@" | grep -v "^  ship-it,"; exit 0; }\nexec "$REAL_TASKS_AXI" "$@"\n' >"$home/fakebin/tasks-axi"
+  chmod +x "$home/fakebin/tasks-axi"
+  assert_eq "$(items_of "$home" "$T1" | jq length)" "0" "the stand-in hides the task from the full list"
+  assert_contains "$(close_through_the_server "$home" "{\"name\":\"ship-it\",\"option\":\"b\",\"words\":\"Merge $url\"}")" 'false ' "the answer"
+  captain "$home" "$T1" released ship-it --approves "$url" || fail "the approval of the user was lost"
+  pass "an answer counts for a task that the full list does not reach"
+}
+
 test_adopt_of_a_changed_question_keeps_the_key_open() {
   local home status start='Upgrade the DDS stack on the third camera of the rig that holds the long capture of this week'
   home=$(make_home adopt-changed)
@@ -722,6 +819,12 @@ fm_test_run \
   test_re_hold_never_reopens_an_answered_question \
   test_a_changed_open_question_is_refused \
   test_adopt_of_a_changed_question_keeps_the_key_open \
+  test_a_new_reason_cannot_keep_the_old_options \
+  test_a_later_reason_is_kept_apart_from_the_question \
+  test_a_follow_up_brings_only_its_own_reason \
+  test_a_replaced_expired_question_brings_its_own_reason \
+  test_an_id_answer_to_a_new_reason_approves_no_merge \
+  test_an_answer_counts_beyond_the_length_of_the_list \
   test_hold_spec_computes_quadrants_and_stores_one_record \
   test_hold_spec_links_blocked_tasks_to_the_hold \
   test_hold_spec_refuses_topic_lists_and_unsafe_quadrants \

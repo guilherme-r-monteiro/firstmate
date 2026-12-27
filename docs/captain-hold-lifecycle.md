@@ -401,6 +401,11 @@ This section records the mechanism that implements it.
   It never re-holds the whole set, because an answered question id in a re-hold is refused.
   A re-hold is also refused when it changes the text, the options, the class, the recommendation, or the undo cost of an open question.
   Without this refusal, the user can answer the changed question while the record shows the old one.
+  For the same cause, `hold` refuses a `--reason` that changes the recorded reason of an open typed hold, with or without `--spec`.
+  A reason that is the exact text of a question in the given spec is permitted.
+  With `--until`, the recorded reason stays, and the new reason goes to a `Hold delay reason:` line in the task body.
+  After a release, a new hold on the same task does not use the spec of the old cycle, which stays in the body as an `Earlier Hold spec` line.
+  `spec <task-id>` prints the stored spec of one task, so an answer does not depend on the length of the list.
   The merge keeps every earlier question closed or open as it was, keeps the age of the card, and writes a status line only when it added a question.
   `list --json` omits answered questions and reports `answered_count` and `question_count` for the card.
 - A question is `open`, `applied` (an automatic decision with a veto time), or `answered`.

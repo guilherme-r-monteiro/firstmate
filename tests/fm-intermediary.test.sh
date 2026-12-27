@@ -189,15 +189,15 @@ test_decisions_and_the_merge_word() {
     fm-captain-hold.sh hold which-way --spec "$MAIN/data/which-way/spec.json"
   assert_equals '["b",["First","Second"]]' "$(jq -c '.questions[0] | [.recommendation, [.options[].label]]' "$MAIN/data/which-way/spec.json")" "the question"
   refuses hold_decision '{"name":"w","item":"personal/items/panel","question":"A?","options":["One"],"class":"none","undo_cost":"hours"}' 'options has a wrong length'
-  printf '#!/usr/bin/env bash\n[ "$1" != list ] || { cat "$CALLS.list"; exit; }\nprintf "%%s\\n" "$(basename "$0")" "$@" >>"$CALLS"\n' >"$MAIN/bin/fm-captain-hold.sh"
-  printf '{"items":[{"task":"which-way","question_id":"q","options":[{"id":"a","label":"First"},{"id":"b","label":"Second"}]}]}' >"$CALLS.list"
+  printf '#!/usr/bin/env bash\n[ "$1" != spec ] || { cat "$CALLS.spec-of-$2"; exit; }\nprintf "%%s\\n" "$(basename "$0")" "$@" >>"$CALLS"\n' >"$MAIN/bin/fm-captain-hold.sh"
+  printf '{"questions":[{"id":"q","options":[{"id":"a","label":"First"},{"id":"b","label":"Second"}]}]}' >"$CALLS.spec-of-which-way"
   printf 'not json' >"$MAIN/data/which-way/spec.json"
   starts close_decision '{"name":"which-way","option":"b","words":"First"}' fm-captain-hold.sh decide which-way q --option b --note First
   starts close_decision '{"name":"which-way","option":"b","words":"b, but\nonly after Friday"}' \
     fm-captain-hold.sh decide which-way q --option b --note $'b, but\nonly after Friday'
   starts close_decision '{"name":"which-way","option":"b","words":"Second"}' fm-captain-hold.sh decide which-way q --option b
   starts close_decision '{"name":"which-way","option":"b","words":"b"}' fm-captain-hold.sh decide which-way q --option b
-  rm "$CALLS.list"
+  rm "$CALLS.spec-of-which-way"
   refuses close_decision '{"name":"which-way","option":"b","words":"Second"}' 'the recorded question cannot be read'
   starts close_decision '{"name":"old-call","words":"--release","release":true}' \
     fm-captain-hold.sh answer old-call --decision-file "$MAIN/data/old-call/last-answer.txt" --release
