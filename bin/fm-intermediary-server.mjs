@@ -104,11 +104,12 @@ const ACTIONS = {
   },
   close_decision: {
     description:
-      "Record the answer of the user to a held question of this home. Give the option when the question has options, else the words.",
+      "Record the answer of the user to a held question of this home. Give the option and its label when the question has options, else the words.",
     fields: {
       name: field.name("The task of the question."),
       question: field.name("The id of the question. The default is q."),
       option: field.name("The id of the selected option."),
+      label: field.text("The text of the selected option as it was shown to the user."),
       words: field.text("The exact words of the user."),
       release: { type: "boolean", description: "True when the held task is work that now continues." },
     },
@@ -354,24 +355,11 @@ async function holdDecision({ name, item, question, options, recommendation, cla
   return result;
 }
 
-function labelOf(name, question, option) {
-  const read = spawnSync(path.join(ROOT, "bin", "fm-captain-hold.sh"), ["spec", name], {
-    cwd: ROOT,
-    env: sessionEnvironment(),
-    encoding: "utf8",
-    maxBuffer: LONGEST_OUTPUT,
-    timeout: LONGEST_RUN_MS,
-  });
-  if (read.status !== 0) throw new Refusal("the recorded question cannot be read, so the answer is not recorded");
-  const spec = read.stdout.trim();
-  const recorded = spec ? JSON.parse(spec).questions.find(({ id }) => id === question) : undefined;
-  return recorded?.options.find(({ id }) => id === option)?.label;
-}
-
-function closeDecision({ name, question = "q", option, words, release }) {
+function closeDecision({ name, question = "q", option, label, words, release }) {
+  if (Boolean(option) !== Boolean(label)) throw new Refusal("option and label go together");
   if (option) {
-    const addsNothing = [option, labelOf(name, question, option)].includes(words.trim());
-    return run("fm-captain-hold.sh", ["decide", name, question, "--option", option, ...(addsNothing ? [] : ["--note", words])]);
+    const note = [option, label].includes(words.trim()) ? [] : ["--note", words];
+    return run("fm-captain-hold.sh", ["decide", name, question, "--option", option, "--label", label, ...note]);
   }
   const file = writeFile(path.join(HOME, "data", name, "last-answer.txt"), `${words}\n`);
   return run("fm-captain-hold.sh", ["answer", name, "--decision-file", file, ...(release ? ["--release"] : [])]);

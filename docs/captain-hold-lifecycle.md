@@ -399,14 +399,18 @@ This section records the mechanism that implements it.
   `adopt` turns such a line into a typed hold when the worker could not file one itself.
 - A lead that has a follow-up for the user adds it as a new question id with `hold --spec` on the same task.
   It never re-holds the whole set, because an answered question id in a re-hold is refused.
-  A re-hold is also refused when it changes the text, the options, the option descriptions, the class, the recommendation, the undo cost, the context, the details, the blocked tasks, the deadline, or a given quadrant override of an open question.
+  A re-hold is also refused when it changes the text, the options, the class, or the undo cost of an open question.
+  It is also refused when it gives an option description, a recommendation, a context, details, blocked tasks, a deadline, or a quadrant override that differs from the record.
+  A re-hold without one of these optional fields asks the same question, and the recorded value stays.
   Without this refusal, the user can answer the changed question while the record shows the old one.
   For the same cause, a `--reason` given with `--spec` must be the exact text of a question in that spec, also on the first hold.
   Without `--spec`, `hold` refuses a `--reason` that changes the recorded reason of an open typed hold.
-  With `--until`, another reason is only a delay reason: it goes to a `Hold delay reason:` line in the task body, and `hold` prints that the recorded question stays.
+  With `--until`, another reason is only a delay reason: the task body keeps one `Hold delay reason:` line, with the last reason.
+  `hold` then prints that the recorded question stays, or that the question of the new spec is recorded.
   After a release or an expiry, a new hold with `--spec` does not use the spec of the old cycle, which stays in the body as an `Earlier Hold spec` line.
   `decide` prints the label that it recorded.
-  `spec <task-id>` prints the stored spec of one task, so an answer does not depend on the length of the list.
+  `decide --label <text>` refuses the answer, and records nothing, when the text is not the recorded label of the option.
+  The `close_decision` action of the intermediary requires this text with each option, so an answer to an older screen cannot select a new option with the same id.
   The merge keeps every earlier question closed or open as it was, keeps the age of the card, and writes a status line only when it added a question.
   `list --json` omits answered questions and reports `answered_count` and `question_count` for the card.
 - A question is `open`, `applied` (an automatic decision with a veto time), or `answered`.

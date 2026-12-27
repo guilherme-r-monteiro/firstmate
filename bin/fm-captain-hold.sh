@@ -1261,6 +1261,7 @@ command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
   local spec_file='' spec_json='' spec_title='' given_reason existing_spec='' delay_reason='' retire_spec=0
+  local delay_notice='the question of this spec is recorded'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1328,6 +1329,7 @@ command_hold() {
       delay_reason=$given_reason
     fi
     if [ -n "$delay_reason" ] && [ -n "$existing_spec" ] && { [ -z "$spec_json" ] || [ "$existing_held" = yes ]; }; then
+      delay_notice='the recorded question stays'
       reason=$(shown_hold_reason "$show")
       stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
     fi
@@ -1413,7 +1415,7 @@ command_hold() {
     write_header_line "$id" "$HOLD_DELAY_PREFIX" "$HOLD_DELAY_PREFIX$(sanitize_field "$delay_reason")"
     task_show_or_fail "$id" "task $id disappeared while recording why it is held for later"
     show=$TASK_SHOW_OUTPUT
-    printf 'fm-captain-hold: %s: the recorded question stays; the new --reason is kept only as a delay reason\n' "$id" >&2
+    printf 'fm-captain-hold: %s: %s; the new --reason is kept only as a delay reason\n' "$id" "$delay_notice" >&2
   fi
   [ "$announce" -eq 1 ] && publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
@@ -2773,6 +2775,8 @@ write_header_line() {
   header=$(printf '%s\n' "$body" | awk 'NF == 0 { exit } { print }' \
     | awk -v prefix="$prefix" 'index($0, prefix) != 1')
   rest=$(printf '%s\n' "$body" | awk 'seen { print; next } NF == 0 { seen = 1 }')
+  [ "$prefix" != "$HOLD_DELAY_PREFIX" ] \
+    || rest=$(printf '%s\n' "$rest" | awk -v prefix="$prefix" 'index($0, prefix) != 1')
   new_body=$(printf '%s\n%s' "$header" "$line")
   if [ -n "$rest" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
@@ -2803,15 +2807,6 @@ shown_spec() {
   local body
   body=$(decode_shown_value "$(show_field "$1" body)") || return 1
   fm_hold_spec_extract "$body"
-}
-
-command_spec() {
-  local show
-  [ "$#" -eq 1 ] || { usage >&2; exit 2; }
-  validate_slug task-id "$1"
-  require_tasks_axi
-  task_show_or_fail "$1" "task $1 is absent from this home's configured backlog"
-  shown_spec "$show"
 }
 
 task_ids_in_state() {
@@ -3198,6 +3193,7 @@ answer_main_home() {
 
 command_decide() {
   local id=${1:-} question=${2:-} mode='' option='-' note='' now show hold_kind kind spec updated open verb
+  local label='' label_given=0
   [ "$#" -ge 3 ] || { usage >&2; exit 2; }
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -3205,6 +3201,7 @@ command_decide() {
       --auto) mode=auto ;;
       --option) shift; mode=answer; option=${1:-} ;;
       --note) shift; note=${1:-} ;;
+      --label) shift; label_given=1; label=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -3232,6 +3229,9 @@ command_decide() {
     updated=$(fm_hold_spec_apply_answer "$spec" "$question" "$option" "$note" "$now") || fail "refused to answer question $question of $id"
     verb=answered
   fi
+  [ "$label_given" -eq 0 ] || printf '%s' "$spec" | jq -e --arg q "$question" --arg o "$option" --arg label "$label" \
+    'any(.questions[]; .id == $q and any(.options[]; .id == $o and .label == $label))' >/dev/null \
+    || fail "refused to answer $id: option $option of $question is not the text that was shown; show the question again"
   write_hold_spec_line "$id" "$updated"
   [ "$mode" != answer ] || announce_answer "$id" "$question" "$option" "$note" "$updated"
   open=$(fm_hold_spec_open_count "$updated")
@@ -3357,7 +3357,6 @@ case "${1:-}" in
   decide) shift; command_decide "$@" ;;
   veto) shift; command_veto "$@" ;;
   hold) shift; command_hold "$@" ;;
-  spec) shift; command_spec "$@" ;;
   answer) shift; command_answer "$@" ;;
   answers) shift; command_answers "$@" ;;
   reconcile-requests) shift; command_reconcile_requests "$@" ;;
