@@ -1279,6 +1279,12 @@ command_hold() {
   given_reason=$reason
   if [ -n "$spec_file" ]; then
     spec_json=$(prepare_hold_spec "$id" "$spec_file" "$origin") || exit $?
+    if [ -n "$given_reason" ] && ! spec_asks "$spec_json" "$given_reason"; then
+      [ -n "$until" ] \
+        || fail "refused hold of $id: --reason is not the text of a question in this spec; give the text of a question, or give --until to hold it for later"
+      delay_reason=$given_reason
+      reason=''
+    fi
     [ -n "$reason" ] || reason=$(first_question_text "$spec_json")
     spec_title=$(printf '%s' "$reason" | cut -c1-"$HOLD_SPEC_TITLE_MAX")
   fi
@@ -1311,16 +1317,18 @@ command_hold() {
     existing_held=$(show_field_value "$show" held)
     if [ "$existing_hold_kind" = captain ]; then
       existing_spec=$(shown_spec "$show") || existing_spec=''
+      [ -z "$spec_json" ] || [ "$existing_held" = yes ] || retire_spec=1
     else
       retire_spec=1
     fi
-    if [ -n "$existing_spec" ] && [ -n "$given_reason" ] && [ "$given_reason" != "$(shown_hold_reason "$show")" ] \
-      && ! spec_asks "${spec_json:-null}" "$given_reason"; then
+    if [ -n "$existing_spec" ] && [ -z "$spec_json" ] && [ -n "$given_reason" ] \
+      && [ "$given_reason" != "$(shown_hold_reason "$show")" ]; then
       [ -n "$until" ] \
         || fail "refused re-hold of $id: it changes the reason of an open question; ask the new question under a new id, or give --until to hold it for later"
       delay_reason=$given_reason
+    fi
+    if [ -n "$delay_reason" ] && [ -n "$existing_spec" ] && { [ -z "$spec_json" ] || [ "$existing_held" = yes ]; }; then
       reason=$(shown_hold_reason "$show")
-      [ -z "$spec_json" ] || [ "$existing_held" = yes ] || reason=$(first_question_text "$spec_json")
       stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
     fi
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
@@ -1405,6 +1413,7 @@ command_hold() {
     write_header_line "$id" "$HOLD_DELAY_PREFIX" "$HOLD_DELAY_PREFIX$(sanitize_field "$delay_reason")"
     task_show_or_fail "$id" "task $id disappeared while recording why it is held for later"
     show=$TASK_SHOW_OUTPUT
+    printf 'fm-captain-hold: %s: the recorded question stays; the new --reason is kept only as a delay reason\n' "$id" >&2
   fi
   [ "$announce" -eq 1 ] && publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
@@ -3226,7 +3235,8 @@ command_decide() {
   write_hold_spec_line "$id" "$updated"
   [ "$mode" != answer ] || announce_answer "$id" "$question" "$option" "$note" "$updated"
   open=$(fm_hold_spec_open_count "$updated")
-  printf '%s: %s %s\n' "$verb" "$id" "$question"
+  printf '%s: %s %s -> %s\n' "$verb" "$id" "$question" "$(printf '%s' "$updated" | jq -r --arg q "$question" \
+    '.questions[] | select(.id == $q) | .decision as $d | [.options[] | select(.id == $d) | .label][0] // "comment only"')"
   if [ "$open" -eq 0 ]; then
     close_decided_task "$id" "$updated" "$kind"
   fi

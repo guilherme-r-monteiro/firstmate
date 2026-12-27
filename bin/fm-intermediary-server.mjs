@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -328,7 +329,7 @@ function recordWords({ name, kind, text }) {
   return pageOf(`written: ${writeFile(file, `${before}## ${new Date().toISOString()}\n\n${text}\n`)}`);
 }
 
-function holdDecision({ name, item, question, options, recommendation, class: risk, undo_cost: undoCost }) {
+async function holdDecision({ name, item, question, options, recommendation, class: risk, undo_cost: undoCost }) {
   if (recommendation > options.length) throw new Refusal("the recommended option does not exist");
   const ids = options.map((_, index) => String.fromCharCode("a".charCodeAt(0) + index));
   const spec = {
@@ -345,8 +346,12 @@ function holdDecision({ name, item, question, options, recommendation, class: ri
       },
     ],
   };
-  const file = writeFile(path.join(HOME, "data", name, "spec.json"), JSON.stringify(spec));
-  return run("fm-captain-hold.sh", ["hold", name, "--spec", file]);
+  const record = path.join(HOME, "data", name, "spec.json");
+  const own = writeFile(path.join(path.dirname(record), `spec-${randomUUID()}.json`), JSON.stringify(spec));
+  const result = await run("fm-captain-hold.sh", ["hold", name, "--spec", own]);
+  if (result.isError) rmSync(own);
+  else renameSync(own, record);
+  return result;
 }
 
 function labelOf(name, question, option) {

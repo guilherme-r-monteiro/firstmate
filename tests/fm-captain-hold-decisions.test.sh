@@ -475,7 +475,9 @@ test_a_changed_open_question_is_refused() {
   tasks_in "$home" add ship-it "Ship it" --kind ship --repo sample >/dev/null
   captain "$home" "$T0" hold ship-it --spec "$home/first.json" >/dev/null || fail "hold --spec was refused"
   for change in '.options = [{"id":"a","label":"Merge now"},{"id":"b","label":"Hold it"}]' '.options += [{"id":"c","label":"Later"}]' \
-    '.text = "Merge the other one?"' '.class = "none"' '.recommendation = "b"' '.undo_cost = "irreversible"'; do
+    '.text = "Merge the other one?"' '.class = "none"' '.recommendation = "b"' '.undo_cost = "irreversible"' \
+    '.options[1].description = "b now means: hold it"' '.context = "Item: other"' '.details = {"text":["new"]}' \
+    '.blocks = ["other"]' '.deadline = "2099-01-01T00:00:00Z"' '.quadrant_override = 2 | .reason = "now"'; do
     jq -c "(.questions[0]) |= ($change)" "$home/first.json" >"$spec"
     captain "$home" "$T1" hold ship-it --spec "$spec" >/dev/null 2>"$home/err" && fail "a changed open question was accepted: $change"
     grep -q 'changes an open question (q)' "$home/err" || fail "the refusal does not name the question: $(cat "$home/err")"
@@ -507,7 +509,7 @@ test_a_new_reason_cannot_keep_the_old_options() {
   captain "$home" "$T1" hold ship-it --reason "$again" >/dev/null 2>"$home/err" && fail "R1: a new reason was accepted over the old options"
   grep -q 'changes the reason of an open question' "$home/err" || fail "R1: the refusal does not say why: $(cat "$home/err")"
   captain "$home" "$T1" hold ship-it --spec "$home/first.json" --reason "$again" >/dev/null 2>"$home/err" && fail "R4: a new reason was accepted with the same spec"
-  grep -q 'changes the reason of an open question' "$home/err" || fail "R4: the refusal does not say why: $(cat "$home/err")"
+  grep -q 'not the text of a question in this spec' "$home/err" || fail "R4: the refusal does not say why: $(cat "$home/err")"
   assert_eq "$(reason_of "$home")" "$before" "the recorded reason after the refusals"
   captain "$home" "$T1" hold ship-it --reason 'Merge it?' >/dev/null || fail "the same reason was refused"
   pass "a new reason cannot keep the old options"
@@ -517,7 +519,8 @@ test_a_later_reason_is_kept_apart_from_the_question() {
   local home before later='Which now? a: Merge it now. b: Hold it'
   home=$(merge_hold later-reason) || fail "hold --spec was refused"
   before=$(reason_of "$home")
-  captain "$home" "$T1" hold ship-it --reason "$later" --until 2099-01-01 >/dev/null || fail "a hold for later was refused"
+  captain "$home" "$T1" hold ship-it --reason "$later" --until 2099-01-01 >/dev/null 2>"$home/err" || fail "a hold for later was refused"
+  grep -q 'the recorded question stays' "$home/err" || fail "the caller was not told: $(cat "$home/err")"
   assert_eq "$(reason_of "$home")" "$before" "the recorded reason after the delay"
   assert_eq "$(items_of "$home" "$T1" | jq -r '.[0] | "\(.text)|\(.hold_until)"')" "Merge it?|2099-01-01" "the question and the date"
   tasks_in "$home" show ship-it --full | grep -qF "$later" || fail "the reason of the delay was lost"
@@ -546,15 +549,87 @@ test_a_replaced_expired_question_brings_its_own_reason() {
   pass "a replaced expired question brings its own reason"
 }
 
-close_through_the_server() {
-  mkdir -p "$1/bin"
-  : >"$1/AGENTS.md"
-  : >"$1/config/intermediary"
-  git init -q "$1"
-  jq -cn --argjson a "$2" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:"close_decision",arguments:$a}}' |
-    PATH="$1/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_CAPTAIN_HOLD_NOW="$T1" FM_HOME="$1" \
-      FM_STATE_OVERRIDE="$1/state" FM_DATA_OVERRIDE="$1/data" FM_CONFIG_OVERRIDE="$1/config" FM_ROOT_OVERRIDE="$1" \
+call_the_server() {
+  local home=$1 tool=$2 arguments
+  shift 2
+  mkdir -p "$home/bin"
+  : >"$home/AGENTS.md"
+  : >"$home/config/intermediary"
+  git init -q "$home"
+  for arguments in "$@"; do
+    jq -cn --arg n "$tool" --argjson a "$arguments" '{jsonrpc:"2.0",id:1,method:"tools/call",params:{name:$n,arguments:$a}}'
+  done |
+    PATH="$home/fakebin:$PATH" REAL_TASKS_AXI="$TASKS_AXI_BIN" FM_CAPTAIN_HOLD_NOW="$T1" FM_HOME="$home" \
+      FM_STATE_OVERRIDE="$home/state" FM_DATA_OVERRIDE="$home/data" FM_CONFIG_OVERRIDE="$home/config" FM_ROOT_OVERRIDE="$home" \
       node "$ROOT/bin/fm-intermediary-server.mjs" | jq -r '.result | "\(.isError // false) \([.content[].text] | join(" "))"'
+}
+
+close_through_the_server() {
+  call_the_server "$1" close_decision "$2"
+}
+
+test_a_new_cycle_cannot_bring_old_options_with_a_new_reason() {
+  local home url=https://github.com/example/repo/pull/7 again='Which now? a: Merge it now. b: Hold it'
+  home=$(merge_hold new-cycle) || fail "hold --spec was refused"
+  printf 'Hold it\n' >"$home/words.txt"
+  captain "$home" "$T1" answer ship-it --decision-file "$home/words.txt" --release >/dev/null || fail "the release was refused"
+  captain "$home" "$T1" hold ship-it --spec "$home/first.json" --reason "$again" >/dev/null 2>"$home/err" \
+    && fail "a new cycle accepted the old options with a new reason"
+  grep -q 'not the text of a question in this spec' "$home/err" || fail "the refusal does not say why: $(cat "$home/err")"
+  captain "$home" "$T1" decide ship-it q --option b >/dev/null 2>&1 && fail "the refused hold left a question to answer"
+  captain "$home" "$T1" released ship-it --approves "$url" && fail "the refused hold approved the merge"
+  captain "$home" "$T1" hold ship-it --spec "$home/first.json" --reason 'Merge it?' >/dev/null || fail "the text of the question was refused"
+  pass "a new cycle cannot bring old options with a new reason"
+}
+
+test_a_first_hold_needs_a_reason_of_its_spec() {
+  local home
+  home=$(merge_hold first-reason) || fail "hold --spec was refused"
+  captain "$home" "$T0" hold other-call --spec "$home/first.json" --reason 'Hold it?' >/dev/null 2>&1 \
+    && fail "a first hold accepted a reason that is not in its spec"
+  tasks_in "$home" show other-call >/dev/null 2>&1 && fail "a refused hold created a task"
+  captain "$home" "$T0" hold other-call --spec "$home/first.json" --reason 'on Friday' --until 2099-01-01 >/dev/null 2>"$home/err" \
+    || fail "a first hold for later was refused"
+  grep -q 'the recorded question stays' "$home/err" || fail "the caller was not told: $(cat "$home/err")"
+  assert_eq "$(items_of "$home" "$T1" | jq -r '.[] | select(.task == "other-call") | .text')" "Merge it?" "the question"
+  assert_contains "$(tasks_in "$home" show other-call)" 'title: Merge it?' "the title came from the delay reason"
+  pass "a first hold needs a reason of its spec, or a date"
+}
+
+test_two_server_calls_cannot_share_one_spec() {
+  command -v node >/dev/null 2>&1 || { pass "skipped: node is not installed"; return 0; }
+  local home out first second
+  home=$(make_home two-calls)
+  first='{"name":"w","item":"personal/items/x","question":"Merge it?","options":["Merge it","Hold it"],"class":"merge","undo_cost":"hours"}'
+  second='{"name":"w","item":"personal/items/x","question":"Merge it?","options":["Wait","Merge it"],"class":"merge","undo_cost":"hours"}'
+  out=$(call_the_server "$home" hold_decision "$first" "$second")
+  assert_eq "$(printf '%s\n' "$out" | grep -Eo '^(true|false) ' | sort | tr -d '\n')" "false true " "one of two different questions is refused: $out"
+  assert_eq "$(find "$home/data/w" -type f | sed 's|.*/||')" "spec.json" "the files of the two calls"
+  assert_eq "$(jq -c '[.questions[0].options[].label]' "$home/data/w/spec.json")" \
+    "$(items_of "$home" "$T1" | jq -c '.[0].options | map(.label)')" "the kept file is the recorded question"
+  pass "two server calls at the same time cannot share one spec"
+}
+
+test_a_failed_write_on_an_expired_hold_can_be_tried_again() {
+  local home
+  home=$(merge_hold expired-retry) || fail "hold --spec was refused"
+  captain "$home" "$T1" hold ship-it --spec "$home/first.json" --until 2020-01-01 >/dev/null || fail "the expired hold was refused"
+  sed 's/Merge it?/Ship it?/' "$home/first.json" >"$home/second.json"
+  cp "$ROOT/tests/fixtures/hold-list/failing-write-tasks-axi.sh" "$home/fakebin/tasks-axi"
+  chmod +x "$home/fakebin/tasks-axi"
+  captain "$home" "$T1" hold ship-it --spec "$home/second.json" >/dev/null 2>&1 && fail "the failed write was not reported"
+  rm "$home/fakebin/tasks-axi"
+  captain "$home" "$T1" hold ship-it --spec "$home/second.json" >/dev/null 2>"$home/err" || fail "the second try was refused: $(cat "$home/err")"
+  assert_eq "$(items_of "$home" "$T1" | jq -r '.[0].text')" "Ship it?" "the question of the second try"
+  pass "a failed write on an expired hold can be tried again"
+}
+
+test_decide_prints_the_recorded_label() {
+  local home out
+  home=$(merge_hold printed-label) || fail "hold --spec was refused"
+  out=$(captain "$home" "$T1" decide ship-it q --option b) || fail "the answer was refused"
+  assert_contains "$out" 'answered: ship-it q -> Merge https://github.com/example/repo/pull/7' "the printed label"
+  pass "decide prints the recorded label"
 }
 
 test_an_id_answer_to_a_new_reason_approves_no_merge() {
@@ -575,7 +650,7 @@ test_an_answer_counts_beyond_the_length_of_the_list() {
   command -v node >/dev/null 2>&1 || { pass "skipped: node is not installed"; return 0; }
   local home url=https://github.com/example/repo/pull/7
   home=$(merge_hold long-list) || fail "hold --spec was refused"
-  printf '#!/usr/bin/env bash\n[ "${1:-}" != list ] || { "$REAL_TASKS_AXI" "$@" | grep -v "^  ship-it,"; exit 0; }\nexec "$REAL_TASKS_AXI" "$@"\n' >"$home/fakebin/tasks-axi"
+  cp "$ROOT/tests/fixtures/hold-list/unlisted-tasks-axi.sh" "$home/fakebin/tasks-axi"
   chmod +x "$home/fakebin/tasks-axi"
   assert_eq "$(items_of "$home" "$T1" | jq length)" "0" "the stand-in hides the task from the full list"
   assert_contains "$(close_through_the_server "$home" "{\"name\":\"ship-it\",\"option\":\"b\",\"words\":\"Merge $url\"}")" 'false ' "the answer"
@@ -824,6 +899,11 @@ fm_test_run \
   test_a_follow_up_brings_only_its_own_reason \
   test_a_replaced_expired_question_brings_its_own_reason \
   test_an_id_answer_to_a_new_reason_approves_no_merge \
+  test_a_new_cycle_cannot_bring_old_options_with_a_new_reason \
+  test_a_first_hold_needs_a_reason_of_its_spec \
+  test_two_server_calls_cannot_share_one_spec \
+  test_a_failed_write_on_an_expired_hold_can_be_tried_again \
+  test_decide_prints_the_recorded_label \
   test_an_answer_counts_beyond_the_length_of_the_list \
   test_hold_spec_computes_quadrants_and_stores_one_record \
   test_hold_spec_links_blocked_tasks_to_the_hold \

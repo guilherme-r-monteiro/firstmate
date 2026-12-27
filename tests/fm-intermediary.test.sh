@@ -185,11 +185,12 @@ test_the_words_of_the_user_are_kept() {
 
 test_decisions_and_the_merge_word() {
   local commit=0123456789abcdef0123456789abcdef01234567 url=https://github.com/a/b/pull/7
-  starts hold_decision '{"name":"which-way","item":"personal/items/panel","question":"Which way?","options":["First","Second"],"recommendation":2,"class":"none","undo_cost":"hours"}' \
-    fm-captain-hold.sh hold which-way --spec "$MAIN/data/which-way/spec.json"
+  does hold_decision '{"name":"which-way","item":"personal/items/panel","question":"Which way?","options":["First","Second"],"recommendation":2,"class":"none","undo_cost":"hours"}'
+  assert_equals "$(printf '%s\n' fm-captain-hold.sh hold which-way --spec)" "$(head -4 <<<"$RAN")" "the hold call"
+  assert_contains "$(sed -n 5p <<<"$RAN")" "$MAIN/data/which-way/spec-" "the spec file of this call"
   assert_equals '["b",["First","Second"]]' "$(jq -c '.questions[0] | [.recommendation, [.options[].label]]' "$MAIN/data/which-way/spec.json")" "the question"
   refuses hold_decision '{"name":"w","item":"personal/items/panel","question":"A?","options":["One"],"class":"none","undo_cost":"hours"}' 'options has a wrong length'
-  printf '#!/usr/bin/env bash\n[ "$1" != spec ] || { cat "$CALLS.spec-of-$2"; exit; }\nprintf "%%s\\n" "$(basename "$0")" "$@" >>"$CALLS"\n' >"$MAIN/bin/fm-captain-hold.sh"
+  cp "$ROOT/tests/fixtures/hold-list/recording-captain-hold.sh" "$MAIN/bin/fm-captain-hold.sh"
   printf '{"questions":[{"id":"q","options":[{"id":"a","label":"First"},{"id":"b","label":"Second"}]}]}' >"$CALLS.spec-of-which-way"
   printf 'not json' >"$MAIN/data/which-way/spec.json"
   starts close_decision '{"name":"which-way","option":"b","words":"First"}' fm-captain-hold.sh decide which-way q --option b --note First
