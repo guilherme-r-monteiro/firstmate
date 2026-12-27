@@ -185,14 +185,22 @@ test_the_words_of_the_user_are_kept() {
 
 test_decisions_and_the_merge_word() {
   local commit=0123456789abcdef0123456789abcdef01234567 url=https://github.com/a/b/pull/7
-  starts hold_decision '{"name":"which-way","item":"personal/items/panel","question":"Which way?","options":["First","Second"],"recommendation":2,"class":"none","undo_cost":"hours"}' \
-    fm-captain-hold.sh hold which-way --spec "$MAIN/data/which-way/spec.json"
+  does hold_decision '{"name":"which-way","item":"personal/items/panel","question":"Which way?","options":["First","Second"],"recommendation":2,"class":"none","undo_cost":"hours"}'
+  assert_equals "$(printf '%s\n' fm-captain-hold.sh hold which-way --spec)" "$(head -4 <<<"$RAN")" "the hold call"
+  assert_contains "$(sed -n 5p <<<"$RAN")" "$MAIN/data/which-way/spec-" "the spec file of this call"
   assert_equals '["b",["First","Second"]]' "$(jq -c '.questions[0] | [.recommendation, [.options[].label]]' "$MAIN/data/which-way/spec.json")" "the question"
   refuses hold_decision '{"name":"w","item":"personal/items/panel","question":"A?","options":["One"],"class":"none","undo_cost":"hours"}' 'options has a wrong length'
-  starts close_decision '{"name":"which-way","option":"b","words":"b, but\nonly after Friday"}' \
-    fm-captain-hold.sh decide which-way q --option b --note $'b, but\nonly after Friday'
-  starts close_decision '{"name":"which-way","option":"b","words":"Second"}' fm-captain-hold.sh decide which-way q --option b
-  starts close_decision '{"name":"which-way","option":"b","words":"b"}' fm-captain-hold.sh decide which-way q --option b
+  cp "$ROOT/tests/fixtures/hold-list/recording-captain-hold.sh" "$MAIN/bin/fm-captain-hold.sh"
+  starts close_decision '{"name":"which-way","option":"b","label":"Second","words":"First"}' \
+    fm-captain-hold.sh decide which-way q --option b --label Second --note First
+  starts close_decision '{"name":"which-way","option":"b","label":"Second","words":"b, but\nonly after Friday"}' \
+    fm-captain-hold.sh decide which-way q --option b --label Second --note $'b, but\nonly after Friday'
+  starts close_decision '{"name":"which-way","option":"b","label":"Second","words":"Second"}' \
+    fm-captain-hold.sh decide which-way q --option b --label Second
+  starts close_decision '{"name":"which-way","option":"b","label":"Second","words":"b"}' \
+    fm-captain-hold.sh decide which-way q --option b --label Second
+  refuses close_decision '{"name":"which-way","option":"b","words":"Second"}' 'option and label go together'
+  refuses close_decision '{"name":"which-way","label":"Second","words":"Second"}' 'option and label go together'
   starts close_decision '{"name":"old-call","words":"--release","release":true}' \
     fm-captain-hold.sh answer old-call --decision-file "$MAIN/data/old-call/last-answer.txt" --release
   assert_equals '--release' "$(cat "$MAIN/data/old-call/last-answer.txt")" "the words of the answer"

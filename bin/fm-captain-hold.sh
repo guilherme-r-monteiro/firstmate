@@ -983,6 +983,8 @@ write_hold_set_stamp() {  # <task-id> <shown-body> <timestamp> <preserve-existin
       $'\n'*) body=${body#$'\n'} ;;
     esac
   fi
+  [ "$5" != 1 ] \
+    || body=$(printf '%s\n' "$body" | awk -v prefix="$FM_HOLD_SPEC_PREFIX" 'index($0, prefix) == 1 { $0 = "Earlier " $0 } { print }')
   new_body=$(printf 'Captain hold set: %s' "$hold_set")
   if [ -n "$body" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$body")
@@ -1258,7 +1260,8 @@ origin_repository() {
 command_hold() {
   local id=${1:-} title='' reason='' repo='' origin='' until='' show state existing_title body='' hold_kind hold_set occurrence
   local existing_hold_kind='' existing_held='' preserve_hold_set=0 stored_reason original_body='' hold_status=0
-  local spec_file='' spec_json='' spec_title=''
+  local spec_file='' spec_json='' spec_title='' given_reason existing_spec='' delay_reason='' retire_spec=0
+  local delay_notice='the question of this spec is recorded'
   [ "$#" -ge 1 ] || { usage >&2; exit 2; }
   shift
   while [ "$#" -gt 0 ]; do
@@ -1274,8 +1277,15 @@ command_hold() {
     shift
   done
   validate_slug task-id "$id"
+  given_reason=$reason
   if [ -n "$spec_file" ]; then
     spec_json=$(prepare_hold_spec "$id" "$spec_file" "$origin") || exit $?
+    if [ -n "$given_reason" ] && ! spec_asks "$spec_json" "$given_reason"; then
+      [ -n "$until" ] \
+        || fail "refused hold of $id: --reason is not the text of a question in this spec; give the text of a question, or give --until to hold it for later"
+      delay_reason=$given_reason
+      reason=''
+    fi
     [ -n "$reason" ] || reason=$(first_question_text "$spec_json")
     spec_title=$(printf '%s' "$reason" | cut -c1-"$HOLD_SPEC_TITLE_MAX")
   fi
@@ -1306,17 +1316,31 @@ command_hold() {
       || fail "task $id is already closed; a new captain call needs its own task"
     existing_hold_kind=$(show_field_value "$show" hold_kind)
     existing_held=$(show_field_value "$show" held)
+    if [ "$existing_hold_kind" = captain ]; then
+      existing_spec=$(shown_spec "$show") || existing_spec=''
+      [ -z "$spec_json" ] || [ "$existing_held" = yes ] || retire_spec=1
+    else
+      retire_spec=1
+    fi
+    if [ -n "$existing_spec" ] && [ -z "$spec_json" ] && [ -n "$given_reason" ] \
+      && [ "$given_reason" != "$(shown_hold_reason "$show")" ]; then
+      [ -n "$until" ] \
+        || fail "refused re-hold of $id: it changes the reason of an open question; ask the new question under a new id, or give --until to hold it for later"
+      delay_reason=$given_reason
+    fi
+    if [ -n "$delay_reason" ] && [ -n "$existing_spec" ] && { [ -z "$spec_json" ] || [ "$existing_held" = yes ]; }; then
+      delay_notice='the recorded question stays'
+      reason=$(shown_hold_reason "$show")
+      stored_reason=$(fm_hold_reason_encode "$reason") || fail "could not encode the hold reason"
+    fi
     if [ "$existing_hold_kind" = captain ] && [ "$existing_held" = yes ]; then
       preserve_hold_set=1
-      if [ -n "$spec_json" ]; then
-        local existing_spec merged_spec
-        existing_spec=$(shown_spec "$show") || existing_spec=''
-        if [ -n "$existing_spec" ]; then
-          merged_spec=$(fm_hold_spec_merge "$existing_spec" "$spec_json" "$(fm_hold_spec_now_iso)") \
-            || fail "refused re-hold of $id"
-          [ "$(fm_hold_spec_added_count "$existing_spec" "$merged_spec")" -gt 0 ] || announce=0
-          spec_json=$merged_spec
-        fi
+      if [ -n "$spec_json" ] && [ -n "$existing_spec" ]; then
+        local merged_spec
+        merged_spec=$(fm_hold_spec_merge "$existing_spec" "$spec_json" "$(fm_hold_spec_now_iso)") \
+          || fail "refused re-hold of $id"
+        [ "$(fm_hold_spec_added_count "$existing_spec" "$merged_spec")" -gt 0 ] || announce=0
+        spec_json=$merged_spec
       fi
     fi
     if [ -n "$title" ]; then
@@ -1357,7 +1381,7 @@ command_hold() {
   fi
   task_show_or_fail "$id" "task $id disappeared before recording its hold-set stamp"
   original_body=$(show_field "$show" body)
-  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set"
+  write_hold_set_stamp "$id" "$(show_field "$show" body)" "$hold_set" "$preserve_hold_set" "$retire_spec"
   task_show_or_fail "$id" "task $id disappeared while recording its hold-set stamp"
   [ -n "$(body_hold_set_timestamp "$(show_field_value "$show" body)")" ] \
     || fail "task $id did not retain its hold-set stamp"
@@ -1386,6 +1410,12 @@ command_hold() {
     link_blocked_tasks "$id" "$spec_json"
     task_show_or_fail "$id" "task $id disappeared while recording its hold spec"
     show=$TASK_SHOW_OUTPUT
+  fi
+  if [ -n "$delay_reason" ]; then
+    write_header_line "$id" "$HOLD_DELAY_PREFIX" "$HOLD_DELAY_PREFIX$(sanitize_field "$delay_reason")"
+    task_show_or_fail "$id" "task $id disappeared while recording why it is held for later"
+    show=$TASK_SHOW_OUTPUT
+    printf 'fm-captain-hold: %s: %s; the new --reason is kept only as a delay reason\n' "$id" "$delay_notice" >&2
   fi
   [ "$announce" -eq 1 ] && publish_parent_hold "$id" "$occurrence" needs-decision "$reason" "$until"
   if [ -n "$origin" ]; then
@@ -2702,6 +2732,7 @@ command_released() {
 
 RELEASED_DECISION_LINE_MAX=256
 HOLD_SPEC_TITLE_MAX=80
+HOLD_DELAY_PREFIX='Hold delay reason: '
 HOLD_SPEC_FILE_MAX_BYTES=65536
 HOLD_LIST_LIMIT=500
 DECISIONS_LIST_SCHEMA=fm-decisions.v2
@@ -2728,24 +2759,33 @@ first_question_text() {
   printf '%s' "$1" | jq -r '.questions[0].text'
 }
 
+spec_asks() {
+  printf '%s' "$1" | jq -e --arg text "$2" 'any(.questions[]?; .text == $text)' >/dev/null
+}
+
 write_hold_spec_line() {
-  local id=$1 spec=$2 body header rest new_body tmp line
-  task_show_or_fail "$id" "task $id disappeared before recording its hold spec"
+  write_header_line "$1" "$FM_HOLD_SPEC_PREFIX" "$(fm_hold_spec_line "$2")"
+}
+
+write_header_line() {
+  local id=$1 prefix=$2 line=$3 body header rest new_body tmp
+  task_show_or_fail "$id" "task $id disappeared before recording its hold record"
   body=$(decode_shown_value "$(show_field "$TASK_SHOW_OUTPUT" body)") \
     || fail "could not decode the existing body for $id"
-  line=$(fm_hold_spec_line "$spec")
   header=$(printf '%s\n' "$body" | awk 'NF == 0 { exit } { print }' \
-    | awk -v prefix="$FM_HOLD_SPEC_PREFIX" 'index($0, prefix) != 1')
+    | awk -v prefix="$prefix" 'index($0, prefix) != 1')
   rest=$(printf '%s\n' "$body" | awk 'seen { print; next } NF == 0 { seen = 1 }')
+  [ "$prefix" != "$HOLD_DELAY_PREFIX" ] \
+    || rest=$(printf '%s\n' "$rest" | awk -v prefix="$prefix" 'index($0, prefix) != 1')
   new_body=$(printf '%s\n%s' "$header" "$line")
   if [ -n "$rest" ]; then
     new_body=$(printf '%s\n\n%s' "$new_body" "$rest")
   fi
   tmp=$(umask 077; mktemp "${TMPDIR:-/tmp}/fm-captain-hold-spec.XXXXXX") \
-    || fail "cannot stage the hold spec"
+    || fail "cannot stage the hold record"
   if ! printf '%s\n' "$new_body" > "$tmp" || ! tasks_axi update "$id" --body-file "$tmp" >/dev/null; then
     rm -f -- "$tmp"
-    fail "could not record the hold spec on $id"
+    fail "could not record the hold on $id"
   fi
   rm -f -- "$tmp"
 }
@@ -3153,6 +3193,7 @@ answer_main_home() {
 
 command_decide() {
   local id=${1:-} question=${2:-} mode='' option='-' note='' now show hold_kind kind spec updated open verb
+  local label='' label_given=0
   [ "$#" -ge 3 ] || { usage >&2; exit 2; }
   shift 2
   while [ "$#" -gt 0 ]; do
@@ -3160,6 +3201,7 @@ command_decide() {
       --auto) mode=auto ;;
       --option) shift; mode=answer; option=${1:-} ;;
       --note) shift; note=${1:-} ;;
+      --label) shift; label_given=1; label=${1:-} ;;
       *) usage >&2; exit 2 ;;
     esac
     shift
@@ -3187,10 +3229,14 @@ command_decide() {
     updated=$(fm_hold_spec_apply_answer "$spec" "$question" "$option" "$note" "$now") || fail "refused to answer question $question of $id"
     verb=answered
   fi
+  [ "$label_given" -eq 0 ] || printf '%s' "$spec" | jq -e --arg q "$question" --arg o "$option" --arg label "$label" \
+    'any(.questions[]; .id == $q and any(.options[]; .id == $o and .label == $label))' >/dev/null \
+    || fail "refused to answer $id: option $option of $question is not the text that was shown; show the question again"
   write_hold_spec_line "$id" "$updated"
   [ "$mode" != answer ] || announce_answer "$id" "$question" "$option" "$note" "$updated"
   open=$(fm_hold_spec_open_count "$updated")
-  printf '%s: %s %s\n' "$verb" "$id" "$question"
+  printf '%s: %s %s -> %s\n' "$verb" "$id" "$question" "$(printf '%s' "$updated" | jq -r --arg q "$question" \
+    '.questions[] | select(.id == $q) | .decision as $d | [.options[] | select(.id == $d) | .label][0] // "comment only"')"
   if [ "$open" -eq 0 ]; then
     close_decided_task "$id" "$updated" "$kind"
   fi

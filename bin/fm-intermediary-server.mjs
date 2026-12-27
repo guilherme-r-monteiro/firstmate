@@ -1,6 +1,7 @@
 #!/usr/bin/env node
 import { execFile, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
@@ -103,11 +104,12 @@ const ACTIONS = {
   },
   close_decision: {
     description:
-      "Record the answer of the user to a held question of this home. Give the option when the question has options, else the words.",
+      "Record the answer of the user to a held question of this home. Give the option and its label when the question has options, else the words.",
     fields: {
       name: field.name("The task of the question."),
       question: field.name("The id of the question. The default is q."),
       option: field.name("The id of the selected option."),
+      label: field.text("The text of the selected option as it was shown to the user."),
       words: field.text("The exact words of the user."),
       release: { type: "boolean", description: "True when the held task is work that now continues." },
     },
@@ -328,7 +330,7 @@ function recordWords({ name, kind, text }) {
   return pageOf(`written: ${writeFile(file, `${before}## ${new Date().toISOString()}\n\n${text}\n`)}`);
 }
 
-function holdDecision({ name, item, question, options, recommendation, class: risk, undo_cost: undoCost }) {
+async function holdDecision({ name, item, question, options, recommendation, class: risk, undo_cost: undoCost }) {
   if (recommendation > options.length) throw new Refusal("the recommended option does not exist");
   const ids = options.map((_, index) => String.fromCharCode("a".charCodeAt(0) + index));
   const spec = {
@@ -345,20 +347,19 @@ function holdDecision({ name, item, question, options, recommendation, class: ri
       },
     ],
   };
-  const file = writeFile(path.join(HOME, "data", name, "spec.json"), JSON.stringify(spec));
-  return run("fm-captain-hold.sh", ["hold", name, "--spec", file]);
+  const record = path.join(HOME, "data", name, "spec.json");
+  const own = writeFile(path.join(path.dirname(record), `spec-${randomUUID()}.json`), JSON.stringify(spec));
+  const result = await run("fm-captain-hold.sh", ["hold", name, "--spec", own]);
+  if (result.isError) rmSync(own);
+  else renameSync(own, record);
+  return result;
 }
 
-function labelOf(name, question, option) {
-  const file = path.join(HOME, "data", name, "spec.json");
-  const spec = existsSync(file) && isRecordOfHome(file) ? JSON.parse(readFileSync(file, "utf8")) : { questions: [] };
-  return spec.questions.find(({ id }) => id === question)?.options.find(({ id }) => id === option)?.label;
-}
-
-function closeDecision({ name, question = "q", option, words, release }) {
+function closeDecision({ name, question = "q", option, label, words, release }) {
+  if (Boolean(option) !== Boolean(label)) throw new Refusal("option and label go together");
   if (option) {
-    const addsNothing = [option, labelOf(name, question, option)].includes(words.trim());
-    return run("fm-captain-hold.sh", ["decide", name, question, "--option", option, ...(addsNothing ? [] : ["--note", words])]);
+    const note = [option, label].includes(words.trim()) ? [] : ["--note", words];
+    return run("fm-captain-hold.sh", ["decide", name, question, "--option", option, "--label", label, ...note]);
   }
   const file = writeFile(path.join(HOME, "data", name, "last-answer.txt"), `${words}\n`);
   return run("fm-captain-hold.sh", ["answer", name, "--decision-file", file, ...(release ? ["--release"] : [])]);
